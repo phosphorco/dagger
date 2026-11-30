@@ -105,7 +105,10 @@ rosetta-machine builder consumes a single immutable fork commit, never a patch f
   `GET /execution-admission`, no session or new listener; existing execution
   span events plus one transition event for an actual quarantined execution.
   The snapshot exposes pending reclamation honestly without leaking argv or
-  auth tokens. Fleet capacity/health transport and deployment are separate.
+  auth tokens. Its nullable `quarantineCount` is derived from this owner: zero
+  for known ready/draining/unsupported capacity, one for sticky quarantine;
+  an unavailable owner has no known count. Fleet capacity/health transport and
+  deployment are separate.
 - **Failure contract:** allowance expiry and parent cancellation drive existing
   engine termination. Capacity stays charged through actual end and cleanup;
   pending cleanup is draining, returned uncertainty is sticky quarantine.

@@ -76,10 +76,11 @@ type executionGrant struct {
 }
 
 type ShortExecutionCapacity struct {
-	Total         *int                  `json:"total"`
-	ReservedShort int                   `json:"reservedShort"`
-	State         string                `json:"state"`
-	Holder        *ShortExecutionHolder `json:"holder"`
+	QuarantineCount *int                  `json:"quarantineCount"`
+	Total           *int                  `json:"total"`
+	ReservedShort   int                   `json:"reservedShort"`
+	State           string                `json:"state"`
+	Holder          *ShortExecutionHolder `json:"holder"`
 }
 
 type ShortExecutionHolder struct {
@@ -91,19 +92,20 @@ type ShortExecutionHolder struct {
 
 func (a *ExecutionAdmission) ShortCapacity() ShortExecutionCapacity {
 	if a == nil {
-		return ShortExecutionCapacity{State: "unsupported", Total: new(int)}
+		return ShortExecutionCapacity{State: "unsupported", Total: new(int), QuarantineCount: new(int)}
 	}
-	total := a.limit
-	result := ShortExecutionCapacity{State: "unsupported", Total: &total}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	total, count := a.limit, 0
+	result := ShortExecutionCapacity{State: "unsupported", Total: &total, QuarantineCount: &count}
 	if a.limit != 8 {
 		return result
 	}
 	result.State, result.ReservedShort = "ready", 1
-	a.mu.Lock()
-	defer a.mu.Unlock()
 	if a.holder != nil {
 		switch {
 		case a.holder.uncertainty != nil:
+			count = 1
 			result.State = "quarantined"
 			result.Holder = &ShortExecutionHolder{ExecID: a.holder.execution, SessionID: a.holder.session, Cause: "ShortExecutionTerminationUncertain", Detail: "execution termination or resource cleanup could not be confirmed; see engine execution evidence"}
 		case a.holder.expired || !time.Now().Before(a.holder.deadline):
