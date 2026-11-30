@@ -246,3 +246,27 @@ rosetta-machine builder consumes a single immutable fork commit, never a patch f
 - **Drop when:** the selected upstream declaration lookup and any shared load
   impose the same finite wait, preserve uncached unreadable fallback and healthy
   digest/session semantics, and pass these function-boundary regressions.
+
+## Collected snapshot metadata lifetime
+
+- **Upstream delta:** after each successful containerd garbage-collection pass,
+  remove in-memory immutable-snapshot records and unopened content hashes only
+  when their snapshot is confirmed missing. One snapshot listing avoids a Stat
+  for every live record; absent snapshots are rechecked under the manager lock
+  so a concurrent commit keeps its metadata. Lookup errors retain the affected
+  records and keep collection pending for retry.
+- **Why patch now:** containerd can delete snapshots without informing the
+  snapshot manager, retaining their multi-megabyte content-hash buffers until
+  the engine restarts. The retained records dominate the observed live heap
+  and drive garbage-collection CPU under load.
+- **Regression:** `engine/server/TestSnapshotGarbageReleasesCollectedHashRecords`
+  fails without cleanup after forty snapshots are collected; its leased live
+  snapshot keeps its hash record and readable contents. The snapshot-manager
+  controls preserve snapshots created after the listing and concurrent commits,
+  preserve metadata on lookup failure, and distinguish live from deleted
+  unopened hashes. `TestSnapshotGarbageRetriesMetadataCleanup` preserves retry
+  after a failed cleanup.
+- **Drop when:** the selected upstream snapshot manager releases metadata of
+  collected snapshots without discarding live snapshot records, and these
+  lifetime and reuse regressions pass. Live one-day heap and reuse qualification
+  belongs to release adoption, not to these unit-test results.

@@ -11,6 +11,7 @@ import (
 	"github.com/containerd/containerd/v2/core/leases"
 	"github.com/containerd/containerd/v2/core/metadata"
 	"github.com/containerd/containerd/v2/core/mount"
+	ctdsnapshots "github.com/containerd/containerd/v2/core/snapshots"
 	"github.com/containerd/containerd/v2/pkg/labels"
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/dagger/dagger/engine/snapshots/fsdiff"
@@ -117,6 +118,7 @@ type SnapshotManager interface {
 	LoadPersistentMetadata(rows PersistentMetadataRows) error
 	PersistentMetadataRows() PersistentMetadataRows
 	DeleteStaleDaggerOwnerLeases(ctx context.Context, keep map[string]struct{}) error
+	PruneCollectedMetadata(ctx context.Context) error
 	Close() error
 }
 
@@ -783,4 +785,52 @@ func diffIDFromDescriptor(desc ocispecs.Descriptor) (digest.Digest, error) {
 		return "", errors.Wrapf(err, "failed to parse diffID %q for %s", diffIDStr, desc.Digest)
 	}
 	return diffID, nil
+}
+
+func (cm *snapshotManager) PruneCollectedMetadata(ctx context.Context) error {
+	existing := map[string]struct{}{}
+	if err := cm.Snapshotter.Walk(ctx, func(_ context.Context, info ctdsnapshots.Info) error {
+		existing[info.Name] = struct{}{}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "list snapshots for metadata cleanup")
+	}
+
+	cm.mu.Lock()
+	defer cm.mu.Unlock()
+	for _, rec := range cm.records {
+		if rec.mutable {
+			continue
+		}
+		id := rec.md.getSnapshotID()
+		if _, ok := existing[id]; ok {
+			continue
+		}
+		if _, err := cm.Snapshotter.Stat(ctx, id); err != nil {
+			if !cerrdefs.IsNotFound(err) {
+				return errors.Wrapf(err, "check snapshot %s for metadata cleanup", id)
+			}
+			if err := rec.remove(ctx); err != nil {
+				return errors.Wrapf(err, "remove collected snapshot %s metadata", id)
+			}
+		}
+	}
+
+	cm.metadataStore.mu.RLock()
+	pending := make([]string, 0, len(cm.metadataStore.pendingContentHashes))
+	for id := range cm.metadataStore.pendingContentHashes {
+		if _, ok := existing[id]; !ok {
+			pending = append(pending, id)
+		}
+	}
+	cm.metadataStore.mu.RUnlock()
+	for _, id := range pending {
+		if _, err := cm.Snapshotter.Stat(ctx, id); err != nil {
+			if !cerrdefs.IsNotFound(err) {
+				return errors.Wrapf(err, "check snapshot %s for unopened metadata cleanup", id)
+			}
+			cm.metadataStore.clear(id)
+		}
+	}
+	return nil
 }
