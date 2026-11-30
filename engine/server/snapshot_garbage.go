@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"sync/atomic"
 
 	ctdmetadata "github.com/containerd/containerd/v2/core/metadata"
@@ -20,12 +21,13 @@ import (
 // engine records pending deletions here and collects them on its regular GC
 // passes.
 type snapshotGarbage struct {
-	db      *ctdmetadata.DB
-	pending atomic.Bool
+	db            *ctdmetadata.DB
+	pruneMetadata func(context.Context) error
+	pending       atomic.Bool
 }
 
-func newSnapshotGarbage(db *ctdmetadata.DB) *snapshotGarbage {
-	g := &snapshotGarbage{db: db}
+func newSnapshotGarbage(db *ctdmetadata.DB, pruneMetadata func(context.Context) error) *snapshotGarbage {
+	g := &snapshotGarbage{db: db, pruneMetadata: pruneMetadata}
 	// containerd counts deletions in memory only, so garbage left by a
 	// previous engine process is invisible to it. Collect once regardless.
 	g.pending.Store(true)
@@ -48,6 +50,10 @@ func (g *snapshotGarbage) Collect(ctx context.Context) error {
 	if err != nil {
 		g.pending.Store(true)
 		return err
+	}
+	if err := g.pruneMetadata(ctx); err != nil {
+		g.pending.Store(true)
+		return fmt.Errorf("clean up collected snapshot metadata: %w", err)
 	}
 	slog.Debug("collected snapshot garbage", "stats", stats)
 	return nil
