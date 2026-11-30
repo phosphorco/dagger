@@ -763,7 +763,6 @@ type procHandle struct {
 // The goal is to allow for runc to gracefully shutdown when the request context
 // is cancelled.
 func runcProcessHandle(ctx context.Context, killer procKiller) (*procHandle, context.Context) {
-	grant := shortExecutionGrant(ctx)
 	runcCtx, cancel := context.WithCancelCause(context.Background())
 	p := &procHandle{
 		ready:    make(chan struct{}),
@@ -771,26 +770,15 @@ func runcProcessHandle(ctx context.Context, killer procKiller) (*procHandle, con
 		shutdown: cancel,
 		killer:   killer,
 	}
-	if grant != nil {
-		p.watcherDone = make(chan struct{})
-	}
 	// preserve the logger on the context used for the runc process handling
 	runcCtx = bklog.WithLogger(runcCtx, bklog.G(ctx))
 
 	go func() {
-		if grant != nil {
-			defer close(p.watcherDone)
-			select {
-			case <-p.ended:
-				return
-			case <-p.ready:
-			}
-		} else {
-			select {
-			case <-ctx.Done():
-				return
-			case <-p.ready:
-			}
+		// Wait for pid
+		select {
+		case <-ctx.Done():
+			return // nothing to kill
+		case <-p.ready:
 		}
 
 		for {
@@ -806,9 +794,6 @@ func runcProcessHandle(ctx context.Context, killer procKiller) (*procHandle, con
 						cancel(context.Cause(ctx))
 						timeout(context.Canceled)
 						return
-					}
-					if grant != nil && !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH) {
-						grant.uncertain(err)
 					}
 					select {
 					case <-killCtx.Done():
@@ -933,7 +918,12 @@ var ttyDrainTimeout = 5 * time.Second
 type runcCall func(ctx context.Context, started chan<- int, io runc.IO, consoleSocket runc.ConsoleSocket, pidfile string) error
 
 func (c *Client) callWithIO(ctx context.Context, process *executor.ProcessInfo, started func(), killer procKiller, call runcCall) error {
-	runcProcess, ctx := runcProcessHandle(ctx, killer)
+	var runcProcess *procHandle
+	if grant := shortExecutionGrant(ctx); grant != nil {
+		runcProcess, ctx = shortRuncProcessHandle(ctx, killer, grant)
+	} else {
+		runcProcess, ctx = runcProcessHandle(ctx, killer)
+	}
 	defer runcProcess.Release()
 
 	eg, ctx := errgroup.WithContext(ctx)

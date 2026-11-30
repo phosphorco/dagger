@@ -2,6 +2,7 @@ package engineutil
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -28,6 +29,20 @@ func declaredShortState(id, session string) *execState {
 	state.sessionID = session
 	state.execMD = &ExecutionMetadata{ShortExecutionTimeoutMs: 100}
 	return state
+}
+
+func requireSnapshotQuarantineCount(t *testing.T, capacity ShortExecutionCapacity, expected int) {
+	t.Helper()
+	encoded, err := json.Marshal(capacity)
+	require.NoError(t, err)
+	t.Logf("actual native admission snapshot: %s", encoded)
+	var wire map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(encoded, &wire))
+	require.Contains(t, wire, "quarantineCount", "known owner must report its actual quarantine count")
+	var count *int
+	require.NoError(t, json.Unmarshal(wire["quarantineCount"], &count))
+	require.NotNil(t, count, "known owner count cannot be unknown")
+	require.Equal(t, expected, *count)
 }
 
 func launchAdmissionLeaf(t *testing.T, client *Client, state *execState, entered chan<- string, release <-chan struct{}) <-chan error {
@@ -201,6 +216,7 @@ func TestShortExecutionAllowanceCancelsActiveLifetimeBeforeCleanupRelease(t *tes
 		}
 		capacity := observer.ParallelismSem.ShortCapacity()
 		require.Equal(t, "draining", capacity.State)
+		requireSnapshotQuarantineCount(t, capacity, 0)
 		require.NotNil(t, capacity.Holder)
 		require.Equal(t, state.id, capacity.Holder.ExecID)
 		require.Equal(t, state.sessionID, capacity.Holder.SessionID)
@@ -213,10 +229,12 @@ func TestShortExecutionAllowanceCancelsActiveLifetimeBeforeCleanupRelease(t *tes
 		require.ErrorContains(t, err, "ShortExecutionReclamationPending")
 		require.ErrorContains(t, err, state.id)
 		require.False(t, launched)
+		requireSnapshotQuarantineCount(t, observer.ParallelismSem.ShortCapacity(), 0)
 		releaseCleanup <- struct{}{}
 		require.ErrorContains(t, <-done, "short execution allowance")
 		capacity = observer.ParallelismSem.ShortCapacity()
 		require.Equal(t, "ready", capacity.State)
+		requireSnapshotQuarantineCount(t, capacity, 0)
 		require.Nil(t, capacity.Holder)
 		require.NoError(t, observer.run(t.Context(), declaredShortState("after successful cleanup", "other session"), namedSetupFunc{"run after release", func(context.Context, *execState) error { return nil }}))
 	})
@@ -244,6 +262,7 @@ func TestShortExecutionCleanupFailureQuarantinesProtectedCapacity(t *testing.T) 
 		require.False(t, ran.Load(), "protected capacity was released after uncertain cleanup")
 		capacity := first.ParallelismSem.ShortCapacity()
 		require.Equal(t, "quarantined", capacity.State)
+		requireSnapshotQuarantineCount(t, capacity, 1)
 		require.NotNil(t, capacity.Total)
 		require.Equal(t, 8, *capacity.Total)
 		require.Equal(t, 1, capacity.ReservedShort)
@@ -258,6 +277,8 @@ func TestShortExecutionCleanupFailureQuarantinesProtectedCapacity(t *testing.T) 
 		require.Equal(t, state.id, first.ParallelismSem.ShortCapacity().Holder.ExecID)
 		*capacity.Total = 99
 		require.Equal(t, 8, *first.ParallelismSem.ShortCapacity().Total)
+		*capacity.QuarantineCount = 99
+		requireSnapshotQuarantineCount(t, first.ParallelismSem.ShortCapacity(), 1)
 		var transitions int
 		for _, entry := range recorded.AllEntries() {
 			if entry.Message == "short execution capacity quarantined" {
@@ -272,6 +293,12 @@ func TestShortExecutionCleanupFailureQuarantinesProtectedCapacity(t *testing.T) 
 		}
 		require.Equal(t, 1, transitions, "reads and later refusals must not repeat the quarantine transition")
 		require.NoError(t, second.run(t.Context(), admissionState("ordinary after protected quarantine"), namedSetupFunc{"ordinary", func(context.Context, *execState) error { return nil }}))
+		requireSnapshotQuarantineCount(t, first.ParallelismSem.ShortCapacity(), 1)
+		err = second.run(ctx, declaredShortState("repeated protected refusal", "other session"), namedSetupFunc{"must stay quarantined", func(context.Context, *execState) error { t.Fatal("borrowed quarantined capacity"); return nil }})
+		require.ErrorContains(t, err, "quarantined")
+		requireSnapshotQuarantineCount(t, first.ParallelismSem.ShortCapacity(), 1)
+		fresh, _ := admissionClients(t, 8)
+		requireSnapshotQuarantineCount(t, fresh.ParallelismSem.ShortCapacity(), 0)
 	})
 }
 
@@ -415,35 +442,28 @@ func TestShortExecutionCancellationBeforePIDReadinessDoesNotLoseKill(t *testing.
 				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 				defer cancel()
 				err := client.run(ctx, state, namedSetupFunc{"real runtime readiness boundary", func(ctx context.Context, _ *execState) error {
-					handle, runtimeCtx := runcProcessHandle(ctx, procKiller{id: state.id, pidfile: pidfile})
-					defer handle.Release()
-					defer handle.Shutdown()
-					<-ctx.Done()
-					synctest.Wait()
-					if runtimeCtx.Err() != nil {
-						return context.Cause(ctx)
-					}
-					if err := child.Start(); err != nil {
-						return err
-					}
-					owned.Store(child.Process)
-					if err := os.WriteFile(pidfile, []byte(strconv.Itoa(child.Process.Pid)), 0o600); err != nil {
-						_ = child.Process.Kill()
-						_ = child.Wait()
-						owned.Store(nil)
-						return err
-					}
-					started := make(chan int, 1)
-					started <- child.Process.Pid
-					if err := handle.WaitForStart(runtimeCtx, started, nil); err != nil {
-						_ = child.Process.Kill()
-						_ = child.Wait()
-						owned.Store(nil)
-						return err
-					}
-					native := child.Wait()
-					owned.Store(nil)
-					return exitError(ctx, "", native, []int{0})
+					return client.callWithIO(ctx, &executor.ProcessInfo{}, nil, procKiller{id: state.id, pidfile: pidfile},
+						func(runtimeCtx context.Context, started chan<- int, _ runc.IO, _ runc.ConsoleSocket, _ string) error {
+							<-ctx.Done()
+							synctest.Wait()
+							if runtimeCtx.Err() != nil {
+								return context.Cause(ctx)
+							}
+							if err := child.Start(); err != nil {
+								return err
+							}
+							owned.Store(child.Process)
+							if err := os.WriteFile(pidfile, []byte(strconv.Itoa(child.Process.Pid)), 0o600); err != nil {
+								_ = child.Process.Kill()
+								_ = child.Wait()
+								owned.Store(nil)
+								return err
+							}
+							started <- child.Process.Pid
+							native := child.Wait()
+							owned.Store(nil)
+							return exitError(ctx, "", native, []int{0})
+						})
 				}})
 				if parentFirst {
 					require.ErrorIs(t, err, context.DeadlineExceeded)
@@ -451,6 +471,7 @@ func TestShortExecutionCancellationBeforePIDReadinessDoesNotLoseKill(t *testing.
 					require.ErrorContains(t, err, "short execution allowance")
 				}
 				require.False(t, fallbackUsed.Load(), "fixture cleanup, not engine cancellation, killed the late-started process")
+				require.NotNil(t, child.Process, "controlled runtime did not launch after cancellation settled")
 				if child.Process != nil {
 					require.NotNil(t, child.ProcessState, "late-started owned process was not reaped")
 					require.Equal(t, syscall.SIGKILL, child.ProcessState.Sys().(syscall.WaitStatus).Signal())
