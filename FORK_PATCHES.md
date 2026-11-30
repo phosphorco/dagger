@@ -270,3 +270,19 @@ rosetta-machine builder consumes a single immutable fork commit, never a patch f
   collected snapshots without discarding live snapshot records, and these
   lifetime and reuse regressions pass. Live one-day heap and reuse qualification
   belongs to release adoption, not to these unit-test results.
+
+## Snapshot metadata cleanup observation — phosphor.16
+
+- **Upstream delta:** emit each cleanup pass's mutex-hold duration, record
+  counts and missing-snapshot rechecks after releasing the manager lock.
+- **Why patch now:** canary adoption must measure the first cleanup pass's
+  critical section rather than infer it from total GC time or CPU samples.
+- **Regression:** `TestCollectedMetadataReportsLockHoldAfterUnlock` requires the
+  timing event and queries the manager from its log sink, so logging while
+  holding the manager lock cannot complete.
+- **Drop when:** the selected upstream release supplies equivalent cleanup
+  timing outside the manager lock and preserves this observation contract.
+
+The numbered phosphor.16 release includes the accepted metadata lifetime repair
+merged as `7297f66901f2782f3f8f67d2d4385f094dacd948`. Source qualification does
+not establish the canary's one-day heap or retained reuse outcome.

@@ -14,6 +14,7 @@ import (
 	ctdsnapshots "github.com/containerd/containerd/v2/core/snapshots"
 	"github.com/containerd/containerd/v2/pkg/labels"
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/dagger/dagger/engine/slog"
 	"github.com/dagger/dagger/engine/snapshots/fsdiff"
 	"github.com/dagger/dagger/internal/buildkit/client"
 	"github.com/dagger/dagger/internal/buildkit/util/bklog"
@@ -796,8 +797,19 @@ func (cm *snapshotManager) PruneCollectedMetadata(ctx context.Context) error {
 		return errors.Wrap(err, "list snapshots for metadata cleanup")
 	}
 
+	removed, unopenedRemoved, rechecked := 0, 0, 0
 	cm.mu.Lock()
-	defer cm.mu.Unlock()
+	lockStarted := time.Now()
+	recordsBefore := len(cm.records)
+	defer func() {
+		recordsAfter := len(cm.records)
+		held := time.Since(lockStarted)
+		cm.mu.Unlock()
+		slog.InfoContext(ctx, "collected snapshot metadata", "lockHeldFor", held,
+			"recordsBefore", recordsBefore, "recordsAfter", recordsAfter,
+			"snapshotsRechecked", rechecked, "removedRecords", removed,
+			"unopenedHashesRemoved", unopenedRemoved)
+	}()
 	for _, rec := range cm.records {
 		if rec.mutable {
 			continue
@@ -806,6 +818,7 @@ func (cm *snapshotManager) PruneCollectedMetadata(ctx context.Context) error {
 		if _, ok := existing[id]; ok {
 			continue
 		}
+		rechecked++
 		if _, err := cm.Snapshotter.Stat(ctx, id); err != nil {
 			if !cerrdefs.IsNotFound(err) {
 				return errors.Wrapf(err, "check snapshot %s for metadata cleanup", id)
@@ -813,6 +826,7 @@ func (cm *snapshotManager) PruneCollectedMetadata(ctx context.Context) error {
 			if err := rec.remove(ctx); err != nil {
 				return errors.Wrapf(err, "remove collected snapshot %s metadata", id)
 			}
+			removed++
 		}
 	}
 
@@ -825,11 +839,13 @@ func (cm *snapshotManager) PruneCollectedMetadata(ctx context.Context) error {
 	}
 	cm.metadataStore.mu.RUnlock()
 	for _, id := range pending {
+		rechecked++
 		if _, err := cm.Snapshotter.Stat(ctx, id); err != nil {
 			if !cerrdefs.IsNotFound(err) {
 				return errors.Wrapf(err, "check snapshot %s for unopened metadata cleanup", id)
 			}
 			cm.metadataStore.clear(id)
+			unopenedRemoved++
 		}
 	}
 	return nil
