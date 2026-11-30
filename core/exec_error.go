@@ -58,6 +58,10 @@ func execErrorFromMetaRef(
 	if errors.As(cause, &memoryError) {
 		return nil, false, nil
 	}
+	var admissionError *engineutil.ExecutionAdmissionError
+	if errors.As(cause, &admissionError) {
+		return nil, false, nil
+	}
 	if metaRef == nil {
 		return nil, false, nil
 	}

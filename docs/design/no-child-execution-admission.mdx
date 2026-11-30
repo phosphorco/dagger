@@ -32,8 +32,8 @@ convention is involved.
 
 ## Ownership and lifetime
 
-The native server creates one semaphore from the OCI setting. Its existing
-session `engineutil.Opts` shallow copies carry the same semaphore pointer, so
+The native server creates one admission owner from the OCI setting. Its existing
+session `engineutil.Opts` shallow copies carry the same owner pointer, so
 co-located sessions on the same engine compete for the same leaf slots. It is
 not one independent limit per session. Native session affinity remains intact;
 this contract does not lower the placement session cap or reserve a whole
@@ -42,8 +42,10 @@ engine for a session.
 `engineutil.Client.run` acquires one slot with the request context before
 execution setup or process start. A cancelled waiter returns without starting
 its process. The permit remains held through execution and resource cleanup,
-and is released on success, failure and cancellation. Cleanup errors remain
-visible. A failed cleanup is not proof that every physical descendant vanished.
+and ordinary capacity is released on success, failure and cancellation. Cleanup
+errors remain visible. Protected capacity follows the draining/quarantine
+contract below. A failed ordinary cleanup is not proof that every physical
+descendant vanished.
 
 This queue precedes the Bun supervisor starting, so it does not consume an
 in-process Bun testcase timer or the supervisor's process-exit timeout. Outer
@@ -67,3 +69,82 @@ identities, queue and process intervals, unchanged budgets and the target
 PreviewSourceMarkers result. Outside-domain caller load remains an explicit
 limitation. Source tests alone do not establish performance acceptance or
 authorize an image build, rollout or workload.
+
+## Protected short leaves
+
+`withExec(shortExecutionTimeoutMs: Int)` is one nullable positive allowance,
+capped at 30,000 milliseconds. Omission retains ordinary argument and metadata
+serialization; explicit zero, negative and above-ceiling values are refused.
+The argument requires no Dagger API access. Existing service, CA-helper and
+nested-execution exclusions remain; excluded work cannot acquire the reserve.
+The CA helper stays inside its admitted parent's budget without acquiring
+another permit. There is no executable-name or caller-module classifier.
+
+An engine configured with eight slots has seven ordinary slots and one
+exclusively protected short slot. Ordinary work never borrows the protected
+slot. Each share gives queued sessions rotating future turns and preserves
+FIFO within each session, using the execution's actual session ID. Already
+running work is not preempted. Non-eight limits keep their ordinary weighted
+policy and refuse a protected declaration rather than inventing a reserve.
+Neither share reserves CPU cores or bounds outside-domain demand.
+
+The allowance starts at the actual grant and stays attached to its charge
+through setup, process work and cleanup. Parent cancellation still drives the
+existing process cancellation path; it does not erase the charge's independent
+allowance deadline. The private granted value reaches that process owner via
+its existing execution context. Short cancellation waits for late PID
+readiness or actual runtime-call completion instead of abandoning the watcher,
+and the short owner joins that watcher before completing. Expired setup cannot
+recover and launch the next phase. An expiry or parent cancellation cannot be
+accepted as a successful exit, including native exit 0; actual exit evidence
+remains unchanged and infrastructure errors bypass program-exit projection.
+
+At the deadline the owner enters transient `draining`, retains the charge,
+drives cancellation and wakes/refuses protected waiters with
+`ShortExecutionReclamationPending`. This means reclamation is pending, not
+that cleanup failed. Successful actual completion plus cleanup clears draining
+and releases capacity. An actual returned termination or cleanup uncertainty
+instead enters sticky `quarantined`, retains capacity, names
+`ShortExecutionTerminationUncertain` and refuses later protected work. One
+transition event names that execution, session, cause and original error.
+There is no reset or forced reclamation endpoint; resolution belongs to the
+operator. Ordinary/default cleanup behavior remains unchanged.
+
+An indefinitely blocked cleanup remains charged and live-visible as draining;
+protected waiters refuse while ordinary capacity remains independent. The
+original request can still depend on that existing cleanup. No timer,
+`state.done`, session removal or observer releases the permit, and no borrowed
+execution is detached to obtain an early result. This contract does not promise
+unconditional completion through uninterruptible kernel operations or prove
+that ordinary failed cleanup removed every descendant.
+
+The fixed, no-query, read-only `GET /execution-admission` on the existing main
+engine listener runs before client metadata handling. It creates no session
+and adds no listener. The new-session and nested-client paths retain their
+existing authority. Its live JSON schema 1 contains `engineInstanceID`, actual
+`total`, `reservedShort`, `state` and one `holder` projection for draining or
+quarantined work. `ready` means no blocked protected capacity, not an idle
+permit. Other states are `draining`, `quarantined`, `unsupported` and
+`unavailable`; unknown total is null, configured 0 is explicit0, and a legacy
+engine's absent endpoint implies no ready state. No allocation lock is held
+through cleanup, serialization or HTTP I/O.
+
+Responses are non-cacheable and at most 4,096 bytes. Holder detail is valid
+UTF-8, at most 1,024 bytes and excludes argv/auth secrets; full underlying
+errors remain normal execution/log evidence. Reads emit no transition events.
+Existing execution spans carry queued/acquired/cancelled/refused/released and
+lifetime events with actual execution/session IDs, class, total/share limits,
+allowance and wait evidence. The policy is `protected-short-v1` on eight-slot
+engines and `legacy-weighted` elsewhere. `exec.waitParallelism` remains a
+profiling step, not an OTel span.
+
+Finite controls use actual schema conversion, lazy recipes, executor run,
+process handle, killer, native exit evidence and cleanup carriers. They
+separate a real owned child's SIGKILL/reap from fixture-watchdog cleanup,
+preserve original ordinary/domain/configuration controls, and distinguish
+pending reclamation from returned uncertainty. Source/unit qualification does
+not establish deployed fleet limits, natural-busy latency or a repository
+verdict. Caller activation requires the actual qualified new schema/source/
+build and native report 0/1/2/NoVerdict observations. A build-metadata version
+suffix is not an API feature gate. Engines declaring two slots need an operator
+limit decision before callers can assume protection there.

@@ -2336,6 +2336,14 @@ func (srv *Server) reapDaggerSession(ctx context.Context, sess *daggerSession, m
 
 // ServeHTTP serves clients directly hitting the engine API (i.e. main client callers, not nested execs like module functions)
 func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && r.URL.Path == "/execution-admission" && r.URL.RawQuery == "" {
+		srv.serveExecutionAdmission(w)
+		return
+	}
+	srv.serveRootClientHTTP(w, r)
+}
+
+func (srv *Server) serveRootClientHTTP(w http.ResponseWriter, r *http.Request) {
 	clientMetadata, err := engine.ClientMetadataFromHTTPHeaders(r.Header)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("failed to get client metadata: %v", err), http.StatusInternalServerError)
@@ -2366,7 +2374,7 @@ func (srv *Server) ServeHTTPToNewSession(w http.ResponseWriter, r *http.Request)
 		srv.newSessionGRPC.ServeHTTP(w, r)
 		return
 	}
-	srv.ServeHTTP(w, r)
+	srv.serveRootClientHTTP(w, r)
 }
 
 // ServeHTTPToNestedClient serves nested clients, including module function calls.

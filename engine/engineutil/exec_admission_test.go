@@ -13,12 +13,13 @@ import (
 	"github.com/dagger/dagger/engine"
 	"github.com/dagger/dagger/util/cleanups"
 	"github.com/stretchr/testify/require"
-	"golang.org/x/sync/semaphore"
 )
 
 func admissionClients(t *testing.T, limit int64) (*Client, *Client) {
 	t.Helper()
-	opts, err := NewOpts(Opts{ParallelismSem: semaphore.NewWeighted(limit)})
+	admission, err := NewExecutionAdmission(int(limit))
+	require.NoError(t, err)
+	opts, err := NewOpts(Opts{ParallelismSem: admission})
 	require.NoError(t, err)
 	// The server makes these exact shallow copies for independent sessions.
 	first, second := *opts, *opts

@@ -81,6 +81,9 @@ type ContainerExecOpts struct {
 	// of as clients of the current session.
 	DaggerInDaggerNewSession bool `default:"false"`
 
+	// Declare a no-child short execution with an allowance from admission.
+	ShortExecutionTimeoutMs *int `json:",omitempty"`
+
 	// Grant the process all root capabilities
 	InsecureRootCapabilities bool `default:"false"`
 
@@ -376,6 +379,16 @@ func (container *Container) execMeta(
 		execMD.NoInit = true
 	}
 	execMD.DaggerInDaggerNewSession = opts.DaggerInDaggerNewSession
+	execMD.ShortExecutionTimeoutMs = 0
+	if opts.ShortExecutionTimeoutMs != nil {
+		if _, err := engineutil.ShortExecutionAllowance(*opts.ShortExecutionTimeoutMs); err != nil {
+			return nil, err
+		}
+		if opts.ExperimentalPrivilegedNesting || opts.DaggerInDaggerNewSession {
+			return nil, fmt.Errorf("shortExecutionTimeoutMs requires an execution without Dagger API access")
+		}
+		execMD.ShortExecutionTimeoutMs = *opts.ShortExecutionTimeoutMs
+	}
 
 	var callerModDigest digest.Digest
 	if moduleContext.Self() != nil {

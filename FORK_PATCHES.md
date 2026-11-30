@@ -83,6 +83,40 @@ rosetta-machine builder consumes a single immutable fork commit, never a patch f
   execution domain, lifecycle-bound permit and configuration validation, with
   all these tests passing unchanged.
 
+## Protected short leaves and fair session turns
+
+- **Upstream delta:** one optional positive execution allowance on canonical
+  `withExec`, carried to the existing shared admission owner. Eight-slot
+  engines retain seven ordinary slots and one exclusive protected slot, with
+  session FIFO/rotating future turns independently in each share. Existing
+  non-eight/default/excluded-domain behavior remains explicit.
+- **Why patch now:** a natural report leaf waited over 2,044 seconds before
+  its 1.57-second process. This establishes waiting, not eight identified
+  holders or a universal runtime-configured limit. Declared fleet values,
+  operator rollout and caller activation remain separate.
+- **Regression:** `engine/engineutil/short_execution_admission_test.go`,
+  `core/schema/short_execution_test.go`, `core/short_execution_metadata_test.go`
+  and `engine/server/execution_admission_test.go`. Preserve the existing
+  admission, memory-bound, nesting and configuration controls. These controls
+  distinguish the original weighted policy from reserve isolation, fair turns,
+  independent charged deadlines, late-PID cancellation, accepted-exit races,
+  cleanup-bound release, draining and sticky quarantine.
+- **Visibility:** live owner snapshot on fixed read-only main-listener
+  `GET /execution-admission`, no session or new listener; existing execution
+  span events plus one transition event for an actual quarantined execution.
+  The snapshot exposes pending reclamation honestly without leaking argv or
+  auth tokens. Fleet capacity/health transport and deployment are separate.
+- **Failure contract:** allowance expiry and parent cancellation drive existing
+  engine termination. Capacity stays charged through actual end and cleanup;
+  pending cleanup is draining, returned uncertainty is sticky quarantine.
+  Protected waiters refuse promptly; ordinary work remains independent. No
+  time-based release, reclassification overshoot or fabricated completed
+  program verdict. Never-returning cleanup remains explicitly unbounded and
+  charged; only its operator resolves sticky quarantine.
+- **Drop when:** selected upstream supplies the same additive public allowance,
+  exclusive reserve, session fairness, lifetime/error semantics and live
+  visibility, with these and the prior controls passing.
+
 ## Engine-owned current module context
 
 - **Upstream delta:** `Query.currentModule` is scoped to the engine cache. Its
