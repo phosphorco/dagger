@@ -524,3 +524,7 @@ func (*fakeSnapshotManager) PinSnapshot(context.Context, string) (bkcache.Immuta
 func (*fakeSnapshotManager) LeaseExistingSnapshot(context.Context, string) (bkcache.ImmutableRef, error) {
 	panic("unexpected LeaseExistingSnapshot")
 }
+
+func (*fakeSnapshotManager) PruneCollectedMetadata(context.Context) error {
+	return nil
+}
