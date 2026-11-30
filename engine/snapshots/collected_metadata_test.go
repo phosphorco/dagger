@@ -1,12 +1,16 @@
 package snapshots_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"testing"
 
 	"github.com/containerd/containerd/v2/core/leases"
 	ctdsnapshots "github.com/containerd/containerd/v2/core/snapshots"
+	engineslog "github.com/dagger/dagger/engine/slog"
 	bkcache "github.com/dagger/dagger/engine/snapshots"
 	"github.com/dagger/dagger/engine/snapshots/testutil"
 	"github.com/stretchr/testify/require"
@@ -171,4 +175,30 @@ func TestCollectedMetadataPreservesConcurrentCommits(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, []byte("concurrent hash"), data)
 	}
+}
+
+type metadataLogWriter func([]byte) (int, error)
+
+func (w metadataLogWriter) Write(p []byte) (int, error) { return w(p) }
+
+func TestCollectedMetadataReportsLockHoldAfterUnlock(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := testutil.NewStore(t)
+	var output bytes.Buffer
+	logger := engineslog.New(slog.NewJSONHandler(metadataLogWriter(func(p []byte) (int, error) {
+		_, err := store.Manager.Search(ctx, "probe:", true)
+		require.NoError(t, err)
+		return output.Write(p)
+	}), nil))
+	ctx = engineslog.WithLogger(ctx, logger)
+	require.NoError(t, store.Manager.PruneCollectedMetadata(ctx))
+	var event struct {
+		Message     string `json:"msg"`
+		LockHeldFor *int64 `json:"lockHeldFor"`
+	}
+	require.NoError(t, json.Unmarshal(output.Bytes(), &event))
+	require.Equal(t, "collected snapshot metadata", event.Message)
+	require.NotNil(t, event.LockHeldFor)
+	require.GreaterOrEqual(t, *event.LockHeldFor, int64(0))
 }
