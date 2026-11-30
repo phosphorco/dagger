@@ -201,6 +201,10 @@ func (m *cacheVolumeTestSnapshotManager) DeleteStaleDaggerOwnerLeases(ctx contex
 	return nil
 }
 
+func (*cacheVolumeTestSnapshotManager) PruneCollectedMetadata(context.Context) error {
+	panic("unexpected PruneCollectedMetadata call")
+}
+
 func (*cacheVolumeTestSnapshotManager) Close() error {
 	return nil
 }
