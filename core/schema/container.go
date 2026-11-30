@@ -686,6 +686,7 @@ func (s *containerSchema) Install(srv *dagql.Server) {
 					View(BeforeVersion(redirectNotLoggedVersion)).
 					Doc(`Redirect the command's standard error to a file in the container. Example: "./stderr.txt"`),
 				dagql.Arg("expect").Doc(`Exit codes this command is allowed to exit with without error`),
+				dagql.Arg("shortExecutionTimeoutMs").Doc(`Declare a no-child short execution with a positive engine-enforced allowance of at most 30000 milliseconds from admission, including setup. Requires no Dagger API access. Omitted executions remain ordinary. Available protected capacity is determined by the engine's declared execution limit.`),
 				disableNestingArg,
 				legacyNestingArg,
 				deprecatedNestingArg,
@@ -1825,8 +1826,20 @@ func (s *containerSchema) withExecDynamicInputs(
 }
 
 func execNesting(defaultNesting bool, args containerExecArgs) (bool, error) {
+	if args.ShortExecutionTimeoutMs != nil {
+		if _, err := engineutil.ShortExecutionAllowance(*args.ShortExecutionTimeoutMs); err != nil {
+			return false, err
+		}
+	}
 	if defaultNesting {
-		return v1Nesting(args.DisableDaggerInDagger, args.DaggerInDaggerNewSession)
+		nesting, err := v1Nesting(args.DisableDaggerInDagger, args.DaggerInDaggerNewSession)
+		if err == nil && nesting && args.ShortExecutionTimeoutMs != nil {
+			return false, fmt.Errorf("shortExecutionTimeoutMs requires an execution without Dagger API access")
+		}
+		return nesting, err
+	}
+	if args.ExperimentalPrivilegedNesting && args.ShortExecutionTimeoutMs != nil {
+		return false, fmt.Errorf("shortExecutionTimeoutMs requires an execution without Dagger API access")
 	}
 	return args.ExperimentalPrivilegedNesting, nil
 }

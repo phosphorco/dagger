@@ -96,6 +96,8 @@ type ExecutionMetadata struct {
 	// every other exec unchanged.
 	DaggerInDaggerNewSession bool `json:",omitempty"`
 
+	ShortExecutionTimeoutMs int `json:",omitempty"`
+
 	// ProfArgs is the fully-resolved user command (entrypoint + args), captured
 	// in core at exec-run time BEFORE any engine shim (the QEMU emulator, the
 	// executor's /.init) wraps it, so wall-clock profiling can headline the user's
@@ -312,16 +314,26 @@ func (c *Client) run(
 	// Commands retaining default nested API access are outside this domain.
 	// Services and the CA helper have a started channel; they must not take
 	// the execution slot needed by descendants or by their admitted parent.
-	if c.ParallelismSem != nil && state.startedCh == nil && !state.hasDaggerCLI() {
-		_, wait := dagql.BeginStep(ctx, "exec.waitParallelism")
-		err := c.ParallelismSem.Acquire(ctx, 1)
-		wait.End(err)
-		if err != nil {
-			return err
+	var grant *executionGrant
+	if state.startedCh == nil && !state.hasDaggerCLI() {
+		var allowance time.Duration
+		if state.execMD != nil && state.execMD.ShortExecutionTimeoutMs != 0 {
+			var err error
+			allowance, err = ShortExecutionAllowance(state.execMD.ShortExecutionTimeoutMs)
+			if err != nil {
+				return err
+			}
 		}
-		// Registered before the lifecycle defer below: release only after the
-		// process and its resources have completed cleanup, including failure.
-		defer c.ParallelismSem.Release(1)
+		if c.ParallelismSem != nil || allowance > 0 {
+			_, wait := dagql.BeginStep(ctx, "exec.waitParallelism")
+			var err error
+			grant, err = c.ParallelismSem.acquire(ctx, state.id, state.sessionID, allowance)
+			wait.End(err)
+			if err != nil {
+				return err
+			}
+			ctx = grant.ctx
+		}
 	}
 
 	c.runningMu.Lock()
@@ -347,7 +359,14 @@ func (c *Client) run(
 		}
 		if err := runCleanups(); err != nil {
 			bklog.G(ctx).Errorf("executor run failed to cleanup: %v", err)
-			rerr = errors.Join(rerr, &ExecCleanupError{Err: err})
+			cleanupErr := &ExecCleanupError{Err: err}
+			rerr = errors.Join(rerr, cleanupErr)
+			if short := shortExecutionGrant(ctx); short != nil {
+				short.uncertain(cleanupErr)
+			}
+		}
+		if grant != nil {
+			rerr = grant.finish(rerr)
 		}
 		state.doneErr = rerr
 
@@ -360,6 +379,11 @@ func (c *Client) run(
 
 	profiling := wcprof.Enabled(ctx)
 	for _, f := range setupFuncs {
+		if short := shortExecutionGrant(ctx); short != nil {
+			if err := short.check(); err != nil {
+				return err
+			}
+		}
 		phaseCtx := ctx
 		var phaseOp *wcprof.Op
 		if profiling {
@@ -724,6 +748,7 @@ type procHandle struct {
 	monitorProcess *os.Process
 	ready          chan struct{}
 	ended          chan struct{}
+	watcherDone    chan struct{}
 	shutdown       func(error)
 	// this this only used when the request context is canceled and we need
 	// to kill the in-container process.
@@ -738,6 +763,7 @@ type procHandle struct {
 // The goal is to allow for runc to gracefully shutdown when the request context
 // is cancelled.
 func runcProcessHandle(ctx context.Context, killer procKiller) (*procHandle, context.Context) {
+	grant := shortExecutionGrant(ctx)
 	runcCtx, cancel := context.WithCancelCause(context.Background())
 	p := &procHandle{
 		ready:    make(chan struct{}),
@@ -745,15 +771,26 @@ func runcProcessHandle(ctx context.Context, killer procKiller) (*procHandle, con
 		shutdown: cancel,
 		killer:   killer,
 	}
+	if grant != nil {
+		p.watcherDone = make(chan struct{})
+	}
 	// preserve the logger on the context used for the runc process handling
 	runcCtx = bklog.WithLogger(runcCtx, bklog.G(ctx))
 
 	go func() {
-		// Wait for pid
-		select {
-		case <-ctx.Done():
-			return // nothing to kill
-		case <-p.ready:
+		if grant != nil {
+			defer close(p.watcherDone)
+			select {
+			case <-p.ended:
+				return
+			case <-p.ready:
+			}
+		} else {
+			select {
+			case <-ctx.Done():
+				return
+			case <-p.ready:
+			}
 		}
 
 		for {
@@ -769,6 +806,9 @@ func runcProcessHandle(ctx context.Context, killer procKiller) (*procHandle, con
 						cancel(context.Cause(ctx))
 						timeout(context.Canceled)
 						return
+					}
+					if grant != nil && !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH) {
+						grant.uncertain(err)
 					}
 					select {
 					case <-killCtx.Done():
@@ -796,6 +836,9 @@ func runcProcessHandle(ctx context.Context, killer procKiller) (*procHandle, con
 // Release will free resources with a procHandle.
 func (p *procHandle) Release() {
 	close(p.ended)
+	if p.watcherDone != nil {
+		<-p.watcherDone
+	}
 	if p.monitorProcess != nil {
 		p.monitorProcess.Release()
 	}
