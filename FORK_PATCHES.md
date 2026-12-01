@@ -350,4 +350,5 @@ not establish the canary's one-day heap or retained reuse outcome.
   and both regressions pass.
 
 A transfer whose client stays connected but stops making progress is not
-covered here; its no-progress budget is a separate change.
+covered here; its no-progress budget is a separate change. First released in
+phosphor.18, which is phosphor.17 plus this fix.
