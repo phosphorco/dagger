@@ -373,3 +373,6 @@ phosphor.18, which is phosphor.17 plus this fix.
   outlasts the budget while every gap is shorter, and requires exact bytes.
 - **Drop when:** the selected upstream bounds a silent export without capping
   its total duration and both regressions pass.
+
+First released in phosphor.19, together with protected short capacity on any
+engine with four or more slots.
