@@ -24,8 +24,14 @@ func ShortExecutionAllowance(milliseconds int) (time.Duration, error) {
 	return time.Duration(milliseconds) * time.Millisecond, nil
 }
 
-// The weighted capability remains the legacy non-eight-slot policy. Eight-slot
-// native executions use the two shares owned under mu instead.
+// minProtectedShortLimit is the smallest slot limit that keeps one slot for
+// declared short executions; ordinary work shares the remaining limit-1.
+const minProtectedShortLimit = 4
+
+func protectsShort(limit int) bool { return limit >= minProtectedShortLimit }
+
+// The weighted capability remains the legacy policy below
+// minProtectedShortLimit. Larger limits use the two shares owned under mu.
 type ExecutionAdmission struct {
 	*semaphore.Weighted
 	limit     int
@@ -98,7 +104,7 @@ func (a *ExecutionAdmission) ShortCapacity() ShortExecutionCapacity {
 	defer a.mu.Unlock()
 	total, count := a.limit, 0
 	result := ShortExecutionCapacity{State: "unsupported", Total: &total, QuarantineCount: &count}
-	if a.limit != 8 {
+	if !protectsShort(a.limit) {
 		return result
 	}
 	result.State, result.ReservedShort = "ready", 1
@@ -123,7 +129,7 @@ func NewExecutionAdmission(limit int) (*ExecutionAdmission, error) {
 	if limit == 0 {
 		return nil, nil
 	}
-	return &ExecutionAdmission{Weighted: semaphore.NewWeighted(int64(limit)), limit: limit, ordinary: admissionShare{limit: 7}, protected: admissionShare{limit: 1}}, nil
+	return &ExecutionAdmission{Weighted: semaphore.NewWeighted(int64(limit)), limit: limit, ordinary: admissionShare{limit: limit - 1}, protected: admissionShare{limit: 1}}, nil
 }
 
 func (a *ExecutionAdmission) acquire(ctx context.Context, execution, session string, allowance time.Duration) (*executionGrant, error) {
@@ -133,8 +139,8 @@ func (a *ExecutionAdmission) acquire(ctx context.Context, execution, session str
 	}
 	span := trace.SpanFromContext(ctx)
 	class, policy, shareLimit, reserved := "ordinary", "legacy-weighted", limit, 0
-	if limit == 8 {
-		policy, shareLimit, reserved = "protected-short-v1", 7, 1
+	if protectsShort(limit) {
+		policy, shareLimit, reserved = "protected-short-v1", limit-1, 1
 	}
 	if allowance > 0 {
 		class, shareLimit = "declared-short", reserved
@@ -149,13 +155,13 @@ func (a *ExecutionAdmission) acquire(ctx context.Context, execution, session str
 		attribute.String("dagger.io/execution.admission.policy", policy),
 		attribute.Int64("dagger.io/execution.admission.allowance_ms", allowance.Milliseconds()),
 	)
-	if allowance > 0 && limit != 8 {
+	if allowance > 0 && !protectsShort(limit) {
 		span.AddEvent("exec.admission.refused")
-		return nil, &ExecutionAdmissionError{ExecutionID: execution, SessionID: session, AllowanceMs: int(allowance.Milliseconds()), Cause: "ShortExecutionUnsupported", Err: errors.New("protected short executions require exactly eight configured slots")}
+		return nil, &ExecutionAdmissionError{ExecutionID: execution, SessionID: session, AllowanceMs: int(allowance.Milliseconds()), Cause: "ShortExecutionUnsupported", Err: fmt.Errorf("protected short executions require at least four configured slots, not %d", limit)}
 	}
 	started := time.Now()
 	span.AddEvent("exec.admission.queued")
-	if limit != 8 {
+	if !protectsShort(limit) {
 		if err := a.Weighted.Acquire(ctx, 1); err != nil {
 			span.AddEvent("exec.admission.cancelled")
 			return nil, err
