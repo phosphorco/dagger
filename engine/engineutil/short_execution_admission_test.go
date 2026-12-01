@@ -63,36 +63,40 @@ func launchAdmissionLeaf(t *testing.T, client *Client, state *execState, entered
 }
 
 func TestShortExecutionReservedCapacityCannotBeBorrowed(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		first, second := admissionClients(t, 8)
-		entered := make(chan string, 16)
-		release := make(chan struct{})
-		defer close(release)
-		for i := range 7 {
-			launchAdmissionLeaf(t, first, admissionState(fmt.Sprintf("ordinary holder %d", i)), entered, release)
-			<-entered
-		}
-		launchAdmissionLeaf(t, first, admissionState("eighth ordinary"), entered, release)
-		synctest.Wait()
-		select {
-		case id := <-entered:
-			t.Fatalf("ordinary work borrowed protected capacity: %s", id)
-		default:
-		}
-		launchAdmissionLeaf(t, second, declaredShortState("short report", "other session"), entered, release)
-		select {
-		case id := <-entered:
-			require.Equal(t, "short report", id)
-		case <-time.After(time.Second):
-			t.Fatal("short report remained behind another session's ordinary holders")
-		}
-		synctest.Wait()
-		select {
-		case id := <-entered:
-			t.Fatalf("execution total exceeded eight: %s", id)
-		default:
-		}
-	})
+	for _, limit := range []int{4, 8, 16} {
+		t.Run(fmt.Sprintf("%d slots", limit), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				first, second := admissionClients(t, int64(limit))
+				entered := make(chan string, 2*limit)
+				release := make(chan struct{})
+				defer close(release)
+				for i := range limit - 1 {
+					launchAdmissionLeaf(t, first, admissionState(fmt.Sprintf("ordinary holder %d", i)), entered, release)
+					<-entered
+				}
+				launchAdmissionLeaf(t, first, admissionState("last ordinary"), entered, release)
+				synctest.Wait()
+				select {
+				case id := <-entered:
+					t.Fatalf("ordinary work borrowed protected capacity: %s", id)
+				default:
+				}
+				launchAdmissionLeaf(t, second, declaredShortState("short report", "other session"), entered, release)
+				select {
+				case id := <-entered:
+					require.Equal(t, "short report", id)
+				case <-time.After(time.Second):
+					t.Fatal("short report remained behind another session's ordinary holders")
+				}
+				synctest.Wait()
+				select {
+				case id := <-entered:
+					t.Fatalf("execution total exceeded %d: %s", limit, id)
+				default:
+				}
+			})
+		})
+	}
 }
 
 func TestShortExecutionOrdinarySessionsReceiveFairFutureTurns(t *testing.T) {
@@ -482,7 +486,7 @@ func TestShortExecutionCancellationBeforePIDReadinessDoesNotLoseKill(t *testing.
 }
 
 func TestShortExecutionUnsupportedLimitsDoNotInventReserve(t *testing.T) {
-	for _, limit := range []int{0, 1, 2} {
+	for _, limit := range []int{0, 1, 2, 3} {
 		admission, err := NewExecutionAdmission(limit)
 		require.NoError(t, err)
 		opts, err := NewOpts(Opts{ParallelismSem: admission})
@@ -491,7 +495,7 @@ func TestShortExecutionUnsupportedLimitsDoNotInventReserve(t *testing.T) {
 		var ran bool
 		err = client.run(t.Context(), declaredShortState("unsupported short declaration", "short owner"),
 			namedSetupFunc{"must not start", func(context.Context, *execState) error { ran = true; return nil }})
-		require.ErrorContains(t, err, "eight")
+		require.ErrorContains(t, err, "at least four")
 		require.False(t, ran)
 	}
 }

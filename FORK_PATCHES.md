@@ -86,17 +86,20 @@ rosetta-machine builder consumes a single immutable fork commit, never a patch f
 ## Protected short leaves and fair session turns
 
 - **Upstream delta:** one optional positive execution allowance on canonical
-  `withExec`, carried to the existing shared admission owner. Eight-slot
-  engines retain seven ordinary slots and one exclusive protected slot, with
-  session FIFO/rotating future turns independently in each share. Existing
-  non-eight/default/excluded-domain behavior remains explicit.
+  `withExec`, carried to the existing shared admission owner. Engines with
+  four or more slots retain limit-1 ordinary slots and one exclusive protected
+  slot, with session FIFO/rotating future turns independently in each share.
+  Below four slots, short declarations are refused as unsupported. (Releases
+  up to phosphor.18 protected exactly eight slots; c06 serves sixteen.)
+  Existing default/excluded-domain behavior remains explicit.
 - **Why patch now:** a natural report leaf waited over 2,044 seconds before
   its 1.57-second process. This establishes waiting, not eight identified
   holders or a universal runtime-configured limit. Declared fleet values,
   operator rollout and caller activation remain separate.
 - **Regression:** `engine/engineutil/short_execution_admission_test.go`,
   `core/schema/short_execution_test.go`, `core/short_execution_metadata_test.go`
-  and `engine/server/execution_admission_test.go`. Preserve the existing
+  and `engine/server/execution_admission_test.go`. The reserve law runs at 4, 8
+  and 16 slots; the unsupported law covers 0 to 3. Preserve the existing
   admission, memory-bound, nesting and configuration controls. These controls
   distinguish the original weighted policy from reserve isolation, fair turns,
   independent charged deadlines, late-PID cancellation, accepted-exit races,

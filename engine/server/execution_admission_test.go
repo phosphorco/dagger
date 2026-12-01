@@ -15,7 +15,7 @@ import (
 
 func TestShortExecutionCapacityHTTPDoesNotCreateSession(t *testing.T) {
 	var actualWires [][]byte
-	for _, limit := range []int{0, 2, 8} {
+	for _, limit := range []int{0, 2, 3, 4, 8, 16} {
 		admission, err := newExecutionParallelism(limit)
 		require.NoError(t, err)
 		srv := &Server{engineInstanceID: "actual engine instance", engineUtilOpts: &engineutil.Opts{ParallelismSem: admission}}
@@ -33,7 +33,7 @@ func TestShortExecutionCapacityHTTPDoesNotCreateSession(t *testing.T) {
 		require.NotNil(t, response.Total)
 		require.Equal(t, limit, *response.Total)
 		require.Nil(t, response.Holder)
-		if limit == 8 {
+		if limit >= 4 {
 			require.Equal(t, "ready", response.State)
 			require.Equal(t, 1, response.ReservedShort)
 		} else {
