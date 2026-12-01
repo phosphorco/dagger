@@ -348,3 +348,164 @@ func TestLocalFSExportLostReceiverHelper(t *testing.T) {
 		t.Fatalf("EXPORT_JOIN_AFTER_PEER_LOSS_FAILED: receiver ended and source handles closed, directory sender join remains blocked; original RPC: %v", rpc.Err())
 	}
 }
+
+type silentDirectoryReceiver struct {
+	filesync.UnimplementedFileSendServer
+	ended chan error
+}
+
+func (r *silentDirectoryReceiver) DiffCopy(stream filesync.FileSend_DiffCopyServer) (err error) {
+	defer func() { r.ended <- err }()
+	requested := false
+	for id := uint32(0); ; id++ {
+		var packet types.Packet
+		if err := stream.RecvMsg(&packet); err != nil {
+			return err
+		}
+		if packet.Stat == nil {
+			break
+		}
+		if !requested && os.FileMode(packet.Stat.Mode).IsRegular() {
+			if err := stream.SendMsg(&types.Packet{Type: types.PACKET_REQ, ID: id}); err != nil {
+				return err
+			}
+			requested = true
+		}
+	}
+	<-stream.Context().Done()
+	return stream.Context().Err()
+}
+
+func TestLocalFSExportCancelsLiveTransferWithoutProgress(t *testing.T) {
+	engineutil.SetExportStallTimeout(t, 500*time.Millisecond)
+	source := t.TempDir()
+	for i := 0; i < 4; i++ {
+		file, err := os.Create(filepath.Join(source, fmt.Sprintf("file-%d", i)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = file.Truncate(4 << 20)
+		closeErr := file.Close()
+		if err != nil || closeErr != nil {
+			t.Fatalf("sparse fixture: %v, %v", err, closeErr)
+		}
+	}
+	fs, err := fsutil.NewFS(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rpcContext := make(chan context.Context, 1)
+	receiver := &silentDirectoryReceiver{ended: make(chan error, 1)}
+	c, _ := directoryExportClient(t, receiver, grpc.WithStreamInterceptor(
+		func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+			stream, err := streamer(ctx, desc, cc, method, opts...)
+			if err == nil {
+				rpcContext <- stream.Context()
+			}
+			return stream, err
+		}))
+	ctx, cancel := context.WithTimeout(directoryExportContext(t.Context()), 20*time.Second)
+	defer cancel()
+	err = c.LocalFSExport(ctx, fs, "unused-fixture-destination", false, nil)
+	if ctx.Err() != nil {
+		t.Fatalf("export ended only at the test's own bound, not its no-progress budget: %v", err)
+	}
+	if !errors.Is(err, engineutil.ErrExportStalled) {
+		t.Fatalf("live receiver without progress was not reported as stalled: %v", err)
+	}
+	var exportError *engineutil.LocalExportError
+	if !errors.As(err, &exportError) {
+		t.Fatalf("stalled export was not an infrastructure export failure: %T %v", err, err)
+	}
+	if rpc := <-rpcContext; rpc.Err() == nil {
+		t.Fatal("stalled export returned while its original file-send call remained open")
+	}
+	select {
+	case ended := <-receiver.ended:
+		t.Logf("export: %v; receiver ended: %v", err, ended)
+	case <-ctx.Done():
+		t.Fatal("receiver was not released after the stalled export ended")
+	}
+}
+
+type paceDirectoryReceiver struct {
+	filesync.UnimplementedFileSendServer
+	pause    time.Duration
+	received map[string][]byte
+}
+
+func (r *paceDirectoryReceiver) DiffCopy(stream filesync.FileSend_DiffCopyServer) error {
+	paths := map[uint32]string{}
+	for id := uint32(0); ; id++ {
+		var packet types.Packet
+		if err := stream.RecvMsg(&packet); err != nil {
+			return err
+		}
+		if packet.Stat == nil {
+			break
+		}
+		if os.FileMode(packet.Stat.Mode).IsRegular() {
+			paths[id] = packet.Stat.Path
+		}
+	}
+	for id, path := range paths {
+		if err := stream.SendMsg(&types.Packet{Type: types.PACKET_REQ, ID: id}); err != nil {
+			return err
+		}
+		for {
+			var packet types.Packet
+			if err := stream.RecvMsg(&packet); err != nil {
+				return err
+			}
+			if packet.Type != types.PACKET_DATA || packet.ID != id {
+				return fmt.Errorf("expected data for %d, got %v %d", id, packet.Type, packet.ID)
+			}
+			if len(packet.Data) == 0 {
+				break
+			}
+			r.received[path] = append(r.received[path], packet.Data...)
+		}
+		time.Sleep(r.pause)
+	}
+	if err := stream.SendMsg(&types.Packet{Type: types.PACKET_FIN}); err != nil {
+		return err
+	}
+	var packet types.Packet
+	if err := stream.RecvMsg(&packet); err != nil || packet.Type != types.PACKET_FIN {
+		return fmt.Errorf("expected final acknowledgement, got %v: %w", packet.Type, err)
+	}
+	return nil
+}
+
+func TestLocalFSExportHasNoTotalDurationCap(t *testing.T) {
+	engineutil.SetExportStallTimeout(t, time.Second)
+	source := t.TempDir()
+	want := map[string][]byte{}
+	for i := 0; i < 8; i++ {
+		name := fmt.Sprintf("file-%d", i)
+		want[name] = bytes.Repeat([]byte{byte('a' + i)}, 64<<10)
+		if err := os.WriteFile(filepath.Join(source, name), want[name], 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fs, err := fsutil.NewFS(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiver := &paceDirectoryReceiver{pause: 300 * time.Millisecond, received: map[string][]byte{}}
+	c, _ := directoryExportClient(t, receiver)
+	ctx, cancel := context.WithTimeout(directoryExportContext(t.Context()), 20*time.Second)
+	defer cancel()
+	started := time.Now()
+	if err := c.LocalFSExport(ctx, fs, "unused-fixture-destination", false, nil); err != nil {
+		t.Fatalf("slow but progressing export failed after %s: %v", time.Since(started), err)
+	}
+	if elapsed := time.Since(started); elapsed < 2*time.Second {
+		t.Fatalf("fixture did not outlast the no-progress budget: %s", elapsed)
+	}
+	for name, contents := range want {
+		if !bytes.Equal(receiver.received[name], contents) {
+			t.Fatalf("%s: received %d bytes, want %d", name, len(receiver.received[name]), len(contents))
+		}
+	}
+}
