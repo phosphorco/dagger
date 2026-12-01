@@ -242,6 +242,8 @@ func (c *Client) LocalFSExport(
 		RemovePaths: removePaths,
 	}.AppendToOutgoingContext(ctx)
 
+	ctx, budget := withStallBudget(ctx, exportStallTimeout)
+	defer budget.stop()
 	diffCopyClient, err := filesync.NewFileSendClient(caller.Conn()).DiffCopy(ctx)
 	if err != nil {
 		return localExportError(ctx, destPath, fmt.Errorf("failed to create diff copy client: %w", err))
@@ -255,9 +257,12 @@ func (c *Client) LocalFSExport(
 	download := bkcache.NewProgressTracker(ctx, "bytes", 0, "bytes")
 	defer download.Finish()
 
-	if err := sendDiffCopyToCaller(diffCopyClient, outputFS, func(current int, _ bool) {
+	if err := sendDiffCopyToCaller(progressStream{diffCopyClient, budget}, outputFS, func(current int, _ bool) {
 		download.Update(int64(current))
 	}); err != nil {
+		if errors.Is(context.Cause(ctx), ErrExportStalled) {
+			err = fmt.Errorf("%w for %s: %w", ErrExportStalled, budget.timeout, err)
+		}
 		return localExportError(ctx, destPath, err)
 	}
 	return nil

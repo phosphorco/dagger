@@ -352,3 +352,21 @@ not establish the canary's one-day heap or retained reuse outcome.
 A transfer whose client stays connected but stops making progress is not
 covered here; its no-progress budget is a separate change. First released in
 phosphor.18, which is phosphor.17 plus this fix.
+
+## Live export without progress ends after ten minutes
+
+- **Upstream delta:** a directory export's file-send call is cancelled once no
+  message has completed in either direction for ten minutes. Any completed send
+  or receive resets the budget, so a slow export can run for any total time.
+  The failure is `LocalExportUnavailable` wrapping `ErrExportStalled`.
+- **Why patch now:** the client-loss fix covers a client that disappears. A
+  client that stays connected but stops reading still holds the export, its
+  session and the engine's drain forever.
+- **Regression:** `engine/engineutil/filesync_export_test.go`.
+  `TestLocalFSExportCancelsLiveTransferWithoutProgress` keeps a connected
+  receiver that requests a file and stops reading. It requires the stalled
+  error, the original call ended and the receiver released.
+  `TestLocalFSExportHasNoTotalDurationCap` paces a receiver so that the export
+  outlasts the budget while every gap is shorter, and requires exact bytes.
+- **Drop when:** the selected upstream bounds a silent export without capping
+  its total duration and both regressions pass.
