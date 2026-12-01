@@ -323,3 +323,31 @@ rosetta-machine builder consumes a single immutable fork commit, never a patch f
 The numbered phosphor.16 release includes the accepted metadata lifetime repair
 merged as `7297f66901f2782f3f8f67d2d4385f094dacd948`. Source qualification does
 not establish the canary's one-day heap or retained reuse outcome.
+
+## Directory export ends when its client is lost
+
+- **Upstream delta:** the directory sender's request queue gives up when the
+  transfer's shared context ends, instead of waiting forever to enqueue. A
+  failed export is returned as `LocalExportError`
+  (`LocalExportUnavailable`), an infrastructure failure naming the client and
+  path that wraps the first cause unchanged; it is never an exec failure.
+- **Why patch now:** on c02, two sessions whose clients had disconnected stayed
+  in `Directory.Export` for 194 and 38 minutes. Each had a sender goroutine
+  blocked sending into the full 128-entry queue, under `errgroup.Wait`. When
+  the client transport ends, the four file senders fail and exit, so nothing
+  drains the queue and the next received request blocks for good. The export
+  never returns, its file-send call stays open, and the session cannot end.
+- **Regression:** `engine/engineutil/filesync_export_test.go`.
+  `TestLocalFSExportJoinsAfterReceiverLoss` runs a real FileSend over an
+  in-memory gRPC transport: 160 files, a receiver that requests all of them
+  without reading data, four open file senders plus 128 queued requests, then
+  transport loss. It requires the export to return a `LocalExportError`
+  promptly, the original file-send call to be ended, and all four files to be
+  closed. The unfixed hang is confined to a child test process that the parent
+  reaps. `TestLocalDirExportPreservesDirectory` keeps a normal export's bytes,
+  modes, empty directory, empty file and symlink unchanged.
+- **Drop when:** the selected upstream sender's queue observes cancellation
+  and both regressions pass.
+
+A transfer whose client stays connected but stops making progress is not
+covered here; its no-progress budget is a separate change.
