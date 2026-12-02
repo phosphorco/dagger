@@ -414,8 +414,7 @@ func setSymlinkTime(p string, t time.Time) error {
 	if t.IsZero() {
 		return nil
 	}
-	ts := unix.NsecToTimespec(t.UnixNano())
-	return unix.UtimesNanoAt(unix.AT_FDCWD, p, []unix.Timespec{ts, ts}, unix.AT_SYMLINK_NOFOLLOW)
+	return lchtimes(p, t)
 }
 
 // extractTar extracts the tar r, uncompressed or compressed, into dest with
