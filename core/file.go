@@ -1360,7 +1360,7 @@ func (file *File) WithTimestamps(ctx context.Context, parent dagql.ObjectResult[
 			return err
 		}
 		t := time.Unix(int64(unix), 0)
-		err = os.Chtimes(fullPath, t, t)
+		err = lchtimes(fullPath, t)
 		if err != nil {
 			return err
 		}
